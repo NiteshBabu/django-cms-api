@@ -1,0 +1,53 @@
+# Python-generated files
+__pycache__/
+*.py[co]
+*.pyo
+*.pyd
+.pytest_cache/
+.pytest_cache
+*.cover
+.coverage
+coverage.xml
+htmlcov/
+.tox/
+.cache/
+venv/
+ENV/
+env/
+env.bak/
+venv.bak/
+
+# Distribution / packaging
+build/
+dist/
+wheels/
+*.egg-info
+.eggs/
+
+# Virtual environments
+.venv/
+
+# Django
+*.log
+*.pot
+*.pyc
+local_settings.py
+db.sqlite3
+media/
+staticfiles/
+
+# Environment variables
+.env
+
+# IDEs and editors
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+
+# OS files
+.DS_Store
+Thumbs.db
+
