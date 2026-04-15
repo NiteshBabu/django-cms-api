@@ -29,6 +29,8 @@ INSTALLED_APPS = [
     "rest_framework",
     "users",
     "organizations",
+    "common",
+    "content",
 ]
 
 MIDDLEWARE = [

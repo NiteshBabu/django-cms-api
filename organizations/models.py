@@ -1,8 +1,10 @@
 from django.conf import settings
 from django.db import models
 
+from common.models import TimestampMixin
 
-class Organization(models.Model):
+
+class Organization(TimestampMixin, models.Model):
     name = models.CharField(max_length=255)
     slug = models.SlugField(unique=True)
 
@@ -11,9 +13,6 @@ class Organization(models.Model):
         on_delete=models.CASCADE,
         related_name="owned_organizations",
     )
-
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["name"]
