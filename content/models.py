@@ -2,7 +2,7 @@ from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
-from common.models import TimestampMixin
+from common.models import BaseModel
 from organizations.models import Organization
 
 
@@ -12,10 +12,7 @@ class ContentStatus(models.TextChoices):
 
 
 # Create your models here.
-class ContentType(
-    TimestampMixin,
-    models.Model,
-):
+class ContentType(BaseModel):
     name = models.CharField(max_length=100)
 
     slug = models.SlugField()
@@ -36,10 +33,7 @@ class ContentType(
         return self.name
 
 
-class ContentEntry(
-    TimestampMixin,
-    models.Model,
-):
+class ContentEntry(BaseModel):
     title = models.CharField(max_length=255)
 
     slug = models.SlugField()
@@ -95,10 +89,7 @@ class ContentEntry(
         return self.title
 
 
-class AuditLog(
-    TimestampMixin,
-    models.Model,
-):
+class AuditLog(BaseModel):
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
