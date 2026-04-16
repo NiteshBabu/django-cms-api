@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 from common.models import TimestampMixin
 from organizations.models import Organization
@@ -78,6 +79,50 @@ class ContentEntry(
     class Meta:
         ordering = ["-created_at"]
 
+    def publish(self):
+        self.status = ContentStatus.PUBLISHED
+
+        self.published_at = timezone.now()
+
+        self.save(
+            update_fields=[
+                "status",
+                "published_at",
+            ]
+        )
+
     def __str__(self):
         return self.title
-        return self.title
+
+
+class AuditLog(
+    TimestampMixin,
+    models.Model,
+):
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+    )
+
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+    )
+
+    action = models.CharField(
+        max_length=100,
+    )
+
+    resource_type = models.CharField(
+        max_length=100,
+    )
+
+    resource_id = models.PositiveIntegerField()
+
+    metadata = models.JSONField(
+        default=dict,
+    )
+
+    def __str__(self):
+        return f"{self.actor} performed {self.action} on {self.resource_type} ({self.resource_id})"
