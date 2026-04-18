@@ -1,0 +1,10 @@
+[run]
+source = common, content, core, organizations, users
+omit =
+    */migrations/*
+    */tests.py
+
+[report]
+show_missing = true
+skip_covered = true
+fail_under = 80

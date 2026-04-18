@@ -1,7 +1,6 @@
 from django.urls import path
 
-from .views import (ContentEntryCreateListView, ContentEntryListView,
-                    PublishContentView)
+from .views import ContentEntryCreateListView, ContentEntryListView, PublishContentView
 
 urlpatterns = [
     path(

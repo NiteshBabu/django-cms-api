@@ -1,12 +1,22 @@
 from rest_framework import serializers
 
-from organizations.models import OrganizationMembership
+from organizations.serializers import OrganizationSerializer
 from organizations.services import can_create_content
 
 from .models import ContentEntry
 
 
+class LowerCaseField(serializers.Field):
+    def to_representation(self, value):
+        return value.lower()
+
 class ContentEntrySerializer(serializers.ModelSerializer):
+    
+    organization = OrganizationSerializer(read_only=True)
+    org_name = serializers.CharField(source="organization.name")
+    org_user = serializers.CharField(source="organization.owner.username")
+    slug = LowerCaseField()
+
     class Meta:
         model = ContentEntry
 
@@ -16,6 +26,9 @@ class ContentEntrySerializer(serializers.ModelSerializer):
             "slug",
             "status",
             "created_at",
+            "organization",
+            "org_name",
+            "org_user",
         ]
 
 
@@ -31,13 +44,29 @@ class ContentEntryCreateSerializer(serializers.ModelSerializer):
             "organization",
         ]
 
-        def validate_organization(
-            self,
-            organization,
+    def validate_organization(self, organization):
+        user = self.context["request"].user
+
+        if not can_create_content(user, organization):
+            raise serializers.ValidationError("Insufficient permissions.")
+
+        return organization
+
+    def validate(self, attrs):
+        content_type = attrs.get("content_type")
+        organization = attrs.get("organization")
+
+        if (
+            content_type is not None
+            and organization is not None
+            and content_type.organization_id != organization.id
         ):
-            user = self.context["request"].user
+            raise serializers.ValidationError(
+                {
+                    "content_type": (
+                        "Content type must belong to the selected organization."
+                    )
+                }
+            )
 
-            if not can_create_content(user, organization):
-                raise serializers.ValidationError("Insufficient permissions.")
-
-            return organization
+        return attrs

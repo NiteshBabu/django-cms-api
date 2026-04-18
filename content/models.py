@@ -2,7 +2,7 @@ from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
-from common.models import BaseModel
+from common.models import BaseModel, TimestampMixin
 from organizations.models import Organization
 
 
@@ -71,7 +71,42 @@ class ContentEntry(BaseModel):
     )
 
     class Meta:
+        # Human-readable names (Admin)
+        verbose_name = "Content Entry"
+        verbose_name_plural = "Content Entries"
+
+        # Database table (optional if you want an explicit name)
+        db_table = "content_entries"
+
+        # Default ordering
         ordering = ["-created_at"]
+
+        # Frequently queried columns
+        indexes = [
+            models.Index(fields=["status"], name="content_status_idx"),
+            models.Index(fields=["slug"], name="content_slug_idx"),
+            models.Index(fields=["published_at"], name="content_published_idx"),
+            models.Index(
+                fields=["organization", "status"],
+                name="content_org_status_idx",
+            ),
+        ]
+
+        # Database constraints
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "slug"],
+                name="unique_org_slug",
+            )
+        ]
+
+        # Used by .latest()
+        get_latest_by = "published_at"
+
+        # Database comment (Django 5.2+)
+        db_table_comment = "Stores content entries for organizations."
+            
+        
 
     def publish(self):
         self.status = ContentStatus.PUBLISHED
@@ -89,7 +124,20 @@ class ContentEntry(BaseModel):
         return self.title
 
 
-class AuditLog(BaseModel):
+class AppendOnlyQuerySet(models.QuerySet):
+    def delete(self):
+        raise TypeError("Audit logs are append-only and cannot be deleted.")
+
+    def update(self, **kwargs):
+        raise TypeError("Audit logs are append-only and cannot be updated.")
+
+
+class AppendOnlyManager(models.Manager.from_queryset(AppendOnlyQuerySet)):
+    pass
+
+
+class AuditLog(TimestampMixin):
+    objects = AppendOnlyManager()
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -115,5 +163,16 @@ class AuditLog(BaseModel):
         default=dict,
     )
 
+    def delete(self, using=None, keep_parents=False):
+        raise TypeError("Audit logs are append-only and cannot be deleted.")
+
+    def save(self, *args, **kwargs):
+        if self.pk is not None:
+            raise TypeError("Audit logs are append-only and cannot be updated.")
+        return super().save(*args, **kwargs)
+
     def __str__(self):
-        return f"{self.actor} performed {self.action} on {self.resource_type} ({self.resource_id})"
+        return (
+            f"{self.actor} performed {self.action} on "
+            f"{self.resource_type} ({self.resource_id})"
+        )

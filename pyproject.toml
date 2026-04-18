@@ -8,4 +8,32 @@ dependencies = [
     "django>=5.2.15",
     "djangorestframework>=3.17.1",
     "djangorestframework-simplejwt>=5.5.1",
+    "psycopg[binary]>=3.2.9",
 ]
+
+[dependency-groups]
+dev = [
+    "coverage>=7.6.0",
+    "ruff>=0.8.0",
+]
+
+[tool.coverage.run]
+source = ["common", "content", "core", "organizations", "users"]
+omit = ["*/migrations/*", "*/tests.py"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+fail_under = 80
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+exclude = [".venv", "*/migrations/*"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+"app/settings/*.py" = ["F403", "F405"]
+"*/tests.py" = ["E501"]

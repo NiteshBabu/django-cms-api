@@ -1,3 +1,4 @@
+from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.generics import CreateAPIView, ListAPIView
 from rest_framework.permissions import IsAuthenticated
@@ -11,11 +12,8 @@ from organizations.services import can_publish_content
 from .models import ContentEntry
 from .serializers import ContentEntryCreateSerializer, ContentEntrySerializer
 
-# Create your views here.
-
 
 class ContentEntryListView(ListAPIView):
-
     serializer_class = ContentEntrySerializer
     permission_classes = [IsAuthenticated]
 
@@ -37,7 +35,6 @@ class ContentEntryListView(ListAPIView):
 
 
 class ContentEntryCreateListView(CreateAPIView):
-
     serializer_class = ContentEntryCreateSerializer
     permission_classes = [IsAuthenticated]
 
@@ -57,28 +54,23 @@ class ContentEntryCreateListView(CreateAPIView):
             "author",
         )
 
+    def perform_create(self, serializer):
+        serializer.save(author=self.request.user)
+
 
 class PublishContentView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def post(
-        self,
-        request,
-        pk,
-    ):
-        entry = ContentEntry.objects.get(pk=pk)
+    def post(self, request, pk):
+        entry = get_object_or_404(ContentEntry, pk=pk)
 
-        if not can_publish_content(
-            request.user,
-            entry.organization,
-        ):
+        if not can_publish_content(request.user, entry.organization):
             return Response(
                 {"detail": "Permission denied."},
                 status=status.HTTP_403_FORBIDDEN,
             )
 
         entry.publish()
-        # for audit logging, we can log the event of publishing content
         log_event(
             actor=request.user,
             organization=entry.organization,
@@ -86,5 +78,5 @@ class PublishContentView(APIView):
             resource_type="content_entry",
             resource_id=entry.id,
         )
-        
+
         return Response({"status": "published"})
