@@ -61,6 +61,13 @@ class OrganizationMembership(
             "organization",
             "user",
         )
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization"],
+                condition=models.Q(role=MembershipRole.OWNER),
+                name="unique_owner_membership_per_org",
+            )
+        ]
 
     def __str__(self):
         return f"{self.user} - " f"{self.organization}"

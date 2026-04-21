@@ -43,16 +43,16 @@ class ContentAPITestCase(APITestCase):
             (cls.editor, MembershipRole.EDITOR),
             (cls.viewer, MembershipRole.VIEWER),
         ):
-            OrganizationMembership.objects.create(
+            OrganizationMembership.objects.update_or_create(
                 organization=cls.organization,
                 user=user,
-                role=role,
+                defaults={"role": role},
             )
 
-        OrganizationMembership.objects.create(
+        OrganizationMembership.objects.update_or_create(
             organization=cls.other_organization,
             user=cls.other_owner,
-            role=MembershipRole.OWNER,
+            defaults={"role": MembershipRole.OWNER},
         )
 
         cls.article_type = ContentType.objects.create(
@@ -157,7 +157,7 @@ class ContentEntryCreateAPITests(ContentAPITestCase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn("organization", response.data)
+        self.assertEqual(response.data["errors"][0]["attr"], "organization")
         self.assertFalse(ContentEntry.objects.filter(slug="new-article").exists())
 
     def test_non_member_cannot_create_content(self):
@@ -168,7 +168,7 @@ class ContentEntryCreateAPITests(ContentAPITestCase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn("organization", response.data)
+        self.assertEqual(response.data["errors"][0]["attr"], "organization")
         self.assertFalse(ContentEntry.objects.filter(slug="new-article").exists())
 
     def test_content_type_must_belong_to_selected_organization(self):
@@ -181,8 +181,63 @@ class ContentEntryCreateAPITests(ContentAPITestCase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn("content_type", response.data)
+        self.assertEqual(response.data["errors"][0]["attr"], "content_type")
         self.assertFalse(ContentEntry.objects.filter(slug="new-article").exists())
+
+
+class ManagementContentEntryV1APITests(ContentAPITestCase):
+    def test_organization_query_parameter_is_required(self):
+        self.authenticate(self.viewer)
+
+        response = self.client.get("/api/management/entries/")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.data["errors"][0]["attr"], "organization")
+
+    def test_list_is_explicitly_scoped_and_paginated(self):
+        visible_entry = self.create_entry()
+        self.create_entry(
+            organization=self.other_organization,
+            content_type=self.other_article_type,
+            author=self.other_owner,
+            title="Private article",
+            slug="private-api-article",
+        )
+        self.authenticate(self.viewer)
+
+        response = self.client.get(
+            f"/api/management/entries/?organization={self.organization.id}"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["results"][0]["id"], visible_entry.id)
+
+    def test_schema_documents_api(self):
+        response = self.client.get("/api/schema/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn("/api/management/entries/", response.data["paths"])
+        self.assertIn("/api/delivery/entries/", response.data["paths"])
+        self.assertIn("ErrorResponse", response.data["components"]["schemas"])
+
+
+class DeliveryContentEntryV1APITests(ContentAPITestCase):
+    def test_delivery_returns_only_published_content(self):
+        draft_entry = self.create_entry(slug="draft-entry")
+        published_entry = self.create_entry(
+            slug="published-entry",
+            status=ContentStatus.PUBLISHED,
+        )
+
+        response = self.client.get(
+            f"/api/delivery/entries/?organization={self.organization.id}"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["results"][0]["id"], published_entry.id)
+        self.assertNotEqual(response.data["results"][0]["id"], draft_entry.id)
 
 
 class PublishContentAPITests(ContentAPITestCase):

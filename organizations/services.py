@@ -1,30 +1,37 @@
-from organizations.models import MembershipRole, OrganizationMembership
+from django.db import transaction
+
+from organizations import policies
+from organizations.models import MembershipRole, Organization, OrganizationMembership
 
 
-def can_create_content(
-    user,
-    organization,
-):
-    return OrganizationMembership.objects.filter(
-        user=user,
+@transaction.atomic
+def ensure_single_owner_membership(organization):
+    OrganizationMembership.objects.filter(
         organization=organization,
-        role__in=[
-            MembershipRole.OWNER,
-            MembershipRole.ADMIN,
-            MembershipRole.EDITOR,
-        ],
-    ).exists()
+        role=MembershipRole.OWNER,
+    ).exclude(user=organization.owner).update(role=MembershipRole.ADMIN)
 
-
-def can_publish_content(
-    user,
-    organization,
-):
-    return OrganizationMembership.objects.filter(
-        user=user,
+    membership, created = OrganizationMembership.objects.get_or_create(
         organization=organization,
-        role__in=[
-            MembershipRole.OWNER,
-            MembershipRole.ADMIN,
-        ],
-    ).exists()
+        user=organization.owner,
+        defaults={"role": MembershipRole.OWNER},
+    )
+    if not created and membership.role != MembershipRole.OWNER:
+        membership.role = MembershipRole.OWNER
+        membership.save(update_fields=["role", "updated_at"])
+    return membership
+
+
+@transaction.atomic
+def create_organization(*, name, slug, owner):
+    organization = Organization.objects.create(name=name, slug=slug, owner=owner)
+    ensure_single_owner_membership(organization)
+    return organization
+
+
+def can_create_content(user, organization):
+    return policies.can_create_content(user, organization)
+
+
+def can_publish_content(user, organization):
+    return policies.can_publish_content(user, organization)

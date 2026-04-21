@@ -1,37 +1,53 @@
 from django.shortcuts import get_object_or_404
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 from rest_framework.generics import CreateAPIView, ListAPIView
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from content.selectors import entries_visible_to_user
 from content.services import log_event
-from organizations.models import OrganizationMembership
 from organizations.services import can_publish_content
 
-from .models import ContentEntry
+from .models import ContentEntry, ContentStatus
 from .serializers import ContentEntryCreateSerializer, ContentEntrySerializer
 
 
 class ContentEntryListView(ListAPIView):
     serializer_class = ContentEntrySerializer
     permission_classes = [IsAuthenticated]
+    pagination_class = None
 
     def get_queryset(self):
-        organization_ids = OrganizationMembership.objects.filter(
-            user=self.request.user
-        ).values_list(
-            "organization_id",
-            flat=True,
+        return entries_visible_to_user(self.request.user)
+
+
+class ManagementContentEntryListView(ListAPIView):
+    serializer_class = ContentEntrySerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        organization_id = self.request.query_params.get("organization")
+        if not organization_id:
+            raise ValidationError({"organization": "This query parameter is required."})
+        return entries_visible_to_user(
+            self.request.user,
+            organization_id=organization_id,
         )
 
+
+class DeliveryContentEntryListView(ListAPIView):
+    serializer_class = ContentEntrySerializer
+
+    def get_queryset(self):
+        organization_id = self.request.query_params.get("organization")
+        if not organization_id:
+            raise ValidationError({"organization": "This query parameter is required."})
         return ContentEntry.objects.filter(
-            organization_id__in=organization_ids
-        ).select_related(
-            "organization",
-            "content_type",
-            "author",
-        )
+            organization_id=organization_id,
+            status=ContentStatus.PUBLISHED,
+        ).select_related("organization", "content_type", "author")
 
 
 class ContentEntryCreateListView(CreateAPIView):
@@ -39,20 +55,7 @@ class ContentEntryCreateListView(CreateAPIView):
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        organization_ids = OrganizationMembership.objects.filter(
-            user=self.request.user
-        ).values_list(
-            "organization_id",
-            flat=True,
-        )
-
-        return ContentEntry.objects.filter(
-            organization_id__in=organization_ids
-        ).select_related(
-            "organization",
-            "content_type",
-            "author",
-        )
+        return entries_visible_to_user(self.request.user)
 
     def perform_create(self, serializer):
         serializer.save(author=self.request.user)
