@@ -1,9 +1,12 @@
 from django.shortcuts import get_object_or_404
 from rest_framework import status
-from rest_framework.generics import ListCreateAPIView, RetrieveUpdateAPIView
+from rest_framework.generics import (
+    ListCreateAPIView,
+    RetrieveUpdateAPIView,
+    RetrieveUpdateDestroyAPIView,
+)
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
-from rest_framework.views import APIView
 
 from organizations.models import Organization, OrganizationMembership
 from organizations.policies import can_manage_memberships, can_manage_organization
@@ -59,31 +62,24 @@ class MembershipListCreateView(ListCreateAPIView):
         serializer.save(organization=self.get_organization())
 
 
-class MembershipDetailView(APIView):
+class MembershipDetailView(RetrieveUpdateDestroyAPIView):
+    serializer_class = MembershipSerializer
     permission_classes = [IsAuthenticated]
+    http_method_names = ["patch", "delete", "options"]
 
-    def get_membership(self):
+    def get_queryset(self):
         organization = get_object_or_404(
             Organization,
             pk=self.kwargs["organization_id"],
         )
         if not can_manage_memberships(self.request.user, organization):
             self.permission_denied(self.request, message="Permission denied.")
-        return get_object_or_404(
-            OrganizationMembership,
-            organization=organization,
-            pk=self.kwargs["pk"],
-        )
+        return OrganizationMembership.objects.filter(
+            organization=organization
+        ).select_related("organization", "user")
 
-    def patch(self, request, organization_id, pk):
-        membership = self.get_membership()
-        serializer = MembershipSerializer(membership, data=request.data, partial=True)
-        serializer.is_valid(raise_exception=True)
-        serializer.save()
-        return Response(serializer.data)
-
-    def delete(self, request, organization_id, pk):
-        membership = self.get_membership()
+    def destroy(self, request, *args, **kwargs):
+        membership = self.get_object()
         if membership.user_id == membership.organization.owner_id:
             return Response(
                 {

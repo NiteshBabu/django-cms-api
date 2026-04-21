@@ -1,3 +1,5 @@
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from organizations.serializers import OrganizationSerializer
@@ -6,6 +8,7 @@ from organizations.services import can_create_content
 from .models import ContentEntry
 
 
+@extend_schema_field(OpenApiTypes.STR)
 class LowerCaseField(serializers.Field):
     def to_representation(self, value):
         return value.lower()

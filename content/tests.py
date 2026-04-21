@@ -217,9 +217,11 @@ class ManagementContentEntryV1APITests(ContentAPITestCase):
         response = self.client.get("/api/schema/")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["openapi"], "3.0.3")
+        self.assertEqual(response.data["info"]["title"], "CMS API")
         self.assertIn("/api/management/entries/", response.data["paths"])
         self.assertIn("/api/delivery/entries/", response.data["paths"])
-        self.assertIn("ErrorResponse", response.data["components"]["schemas"])
+        self.assertIn("jwtAuth", response.data["components"]["securitySchemes"])
 
 
 class DeliveryContentEntryV1APITests(ContentAPITestCase):

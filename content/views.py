@@ -1,5 +1,6 @@
 from django.shortcuts import get_object_or_404
-from rest_framework import status
+from drf_spectacular.utils import extend_schema, inline_serializer
+from rest_framework import serializers, status
 from rest_framework.exceptions import ValidationError
 from rest_framework.generics import CreateAPIView, ListAPIView
 from rest_framework.permissions import IsAuthenticated
@@ -64,6 +65,16 @@ class ContentEntryCreateListView(CreateAPIView):
 class PublishContentView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(
+        request=None,
+        responses={
+            200: inline_serializer(
+                name="PublishContentResponse",
+                fields={"status": serializers.CharField()},
+            )
+        },
+        summary="Publish a content entry",
+    )
     def post(self, request, pk):
         entry = get_object_or_404(ContentEntry, pk=pk)
 
