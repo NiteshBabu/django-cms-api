@@ -15,4 +15,10 @@ def entries_visible_to_user(user, *, organization_id=None):
     )
     if organization_id is not None:
         queryset = queryset.filter(organization_id=organization_id)
-    return queryset.select_related("organization", "content_type", "author")
+    return queryset.select_related(
+        "organization",
+        "content_type",
+        "author",
+        "current_draft_revision",
+        "published_revision",
+    )

@@ -4,7 +4,13 @@ from django.contrib import admin, messages
 from django.db.models import Count, Q
 from django.utils.html import format_html
 
-from .models import AuditLog, ContentEntry, ContentType
+from .models import (
+    AuditLog,
+    ContentEntry,
+    ContentField,
+    ContentRevision,
+    ContentType,
+)
 
 
 class SoftDeleteAdminMixin:
@@ -33,12 +39,31 @@ class SoftDeleteAdminMixin:
         )
 
 
+class ContentFieldInline(admin.TabularInline):
+    model = ContentField
+    extra = 0
+    can_delete = False
+    fields = (
+        "key",
+        "label",
+        "field_type",
+        "order",
+        "required",
+        "has_default",
+        "default_value",
+        "settings",
+    )
+    ordering = ("order", "id")
+
+
 @admin.register(ContentType)
 class ContentTypeAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
+    inlines = (ContentFieldInline,)
     list_display = (
         "name",
         "slug",
         "organization",
+        "schema_version",
         "active_entry_count",
         "is_deleted",
         "created_at",
@@ -49,7 +74,12 @@ class ContentTypeAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     search_fields = ("name", "slug", "organization__name", "organization__slug")
     autocomplete_fields = ("organization",)
     prepopulated_fields = {"slug": ("name",)}
-    readonly_fields = ("created_at", "updated_at", "active_entry_count")
+    readonly_fields = (
+        "schema_version",
+        "created_at",
+        "updated_at",
+        "active_entry_count",
+    )
     ordering = ("organization__name", "name")
     list_select_related = ("organization",)
     save_on_top = True
@@ -57,7 +87,7 @@ class ContentTypeAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     fieldsets = (
         (
             "Content type",
-            {"fields": ("name", "slug", "organization")},
+            {"fields": ("name", "slug", "organization", "schema_version")},
         ),
         (
             "Usage",
@@ -118,7 +148,13 @@ class ContentEntryAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     )
     autocomplete_fields = ("organization", "content_type", "author")
     prepopulated_fields = {"slug": ("title",)}
-    readonly_fields = ("created_at", "updated_at")
+    readonly_fields = (
+        "current_draft_revision",
+        "published_revision",
+        "workflow_version",
+        "created_at",
+        "updated_at",
+    )
     date_hierarchy = "created_at"
     ordering = ("-created_at",)
     list_select_related = ("organization", "content_type", "author")
@@ -128,7 +164,7 @@ class ContentEntryAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     fieldsets = (
         (
             "Content",
-            {"fields": ("title", "slug", "content")},
+            {"fields": ("title", "slug", "content", "data")},
         ),
         (
             "Ownership and classification",
@@ -136,7 +172,16 @@ class ContentEntryAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         ),
         (
             "Publication",
-            {"fields": ("status", "published_at")},
+            {
+                "fields": (
+                    "status",
+                    "current_draft_revision",
+                    "published_revision",
+                    "scheduled_for",
+                    "published_at",
+                    "workflow_version",
+                )
+            },
         ),
         (
             "Record state",
@@ -146,6 +191,42 @@ class ContentEntryAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             },
         ),
     )
+
+
+@admin.register(ContentRevision)
+class ContentRevisionAdmin(admin.ModelAdmin):
+    list_display = (
+        "entry",
+        "number",
+        "author",
+        "change_message",
+        "created_at",
+    )
+    list_filter = ("entry__organization", "created_at")
+    search_fields = ("entry__title", "author__username", "change_message")
+    readonly_fields = (
+        "entry",
+        "number",
+        "title",
+        "content",
+        "data",
+        "schema_context",
+        "author",
+        "change_message",
+        "created_at",
+        "updated_at",
+    )
+    ordering = ("-created_at",)
+    list_select_related = ("entry", "author")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False if obj is not None else super().has_change_permission(request)
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(AuditLog)

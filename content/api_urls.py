@@ -1,10 +1,19 @@
 from django.urls import path
 
 from content.views import (
+    CancelScheduleContentView,
     ContentEntryCreateListView,
+    ContentFieldListCreateView,
+    ContentRevisionListView,
+    ContentTypeDetailView,
+    ContentTypeListCreateView,
     DeliveryContentEntryListView,
+    DraftContentView,
     ManagementContentEntryListView,
     PublishContentView,
+    RestoreRevisionView,
+    ScheduleContentView,
+    UnpublishContentView,
 )
 
 urlpatterns = [
@@ -12,6 +21,21 @@ urlpatterns = [
         "delivery/entries/",
         DeliveryContentEntryListView.as_view(),
         name="delivery-entry-list",
+    ),
+    path(
+        "management/document-types/",
+        ContentTypeListCreateView.as_view(),
+        name="document-type-list",
+    ),
+    path(
+        "management/document-types/<int:pk>/",
+        ContentTypeDetailView.as_view(),
+        name="document-type-detail",
+    ),
+    path(
+        "management/document-types/<int:content_type_id>/fields/",
+        ContentFieldListCreateView.as_view(),
+        name="document-field-list",
     ),
     path(
         "management/entries/",
@@ -24,8 +48,38 @@ urlpatterns = [
         name="management-entry-create",
     ),
     path(
+        "management/entries/<int:pk>/draft/",
+        DraftContentView.as_view(),
+        name="management-entry-draft",
+    ),
+    path(
         "management/entries/<int:pk>/publish/",
         PublishContentView.as_view(),
         name="management-entry-publish",
+    ),
+    path(
+        "management/entries/<int:pk>/unpublish/",
+        UnpublishContentView.as_view(),
+        name="management-entry-unpublish",
+    ),
+    path(
+        "management/entries/<int:pk>/schedule/",
+        ScheduleContentView.as_view(),
+        name="management-entry-schedule",
+    ),
+    path(
+        "management/entries/<int:pk>/schedule/cancel/",
+        CancelScheduleContentView.as_view(),
+        name="management-entry-schedule-cancel",
+    ),
+    path(
+        "management/entries/<int:pk>/revisions/",
+        ContentRevisionListView.as_view(),
+        name="management-entry-revision-list",
+    ),
+    path(
+        "management/entries/<int:pk>/revisions/<int:revision_id>/restore/",
+        RestoreRevisionView.as_view(),
+        name="management-entry-revision-restore",
     ),
 ]

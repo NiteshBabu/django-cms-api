@@ -1,6 +1,7 @@
 from django.conf import settings
-from django.db import models
-from django.utils import timezone
+from django.core.exceptions import ValidationError
+from django.db import models, transaction
+from django.db.models import F
 
 from common.models import BaseModel, TimestampMixin
 from organizations.models import Organization
@@ -11,7 +12,16 @@ class ContentStatus(models.TextChoices):
     PUBLISHED = "published", "Published"
 
 
-# Create your models here.
+class ContentFieldType(models.TextChoices):
+    TEXT = "text", "Text"
+    INTEGER = "integer", "Integer"
+    NUMBER = "number", "Number"
+    BOOLEAN = "boolean", "Boolean"
+    JSON = "json", "JSON"
+    RELATION = "relation", "Relation"
+    MEDIA_REFERENCE = "media_reference", "Media reference"
+
+
 class ContentType(BaseModel):
     name = models.CharField(max_length=100)
 
@@ -23,6 +33,8 @@ class ContentType(BaseModel):
         related_name="content_types",
     )
 
+    schema_version = models.PositiveIntegerField(default=1, editable=False)
+
     class Meta:
         unique_together = (
             "organization",
@@ -33,12 +45,129 @@ class ContentType(BaseModel):
         return self.name
 
 
+class ContentField(BaseModel):
+    content_type = models.ForeignKey(
+        ContentType,
+        on_delete=models.CASCADE,
+        related_name="fields",
+    )
+    key = models.SlugField(max_length=100)
+    label = models.CharField(max_length=100)
+    field_type = models.CharField(max_length=30, choices=ContentFieldType.choices)
+    order = models.PositiveIntegerField(default=0)
+    required = models.BooleanField(default=False)
+    has_default = models.BooleanField(default=False)
+    default_value = models.JSONField(null=True, blank=True)
+    settings = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ["order", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["content_type", "key"],
+                name="unique_content_field_key",
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        from content.fields import validate_field_settings
+        from content.validation import validate_value, validator_registry
+
+        validate_field_settings(self.field_type, self.settings)
+        for validator_name in self.settings.get("validators", []):
+            validator_registry.get(validator_name)
+        if not self.has_default and self.default_value is not None:
+            raise ValidationError(
+                {"default_value": "Set has_default to use a default value."}
+            )
+        if self.has_default:
+            try:
+                validate_value(self, self.default_value)
+            except ValidationError as exc:
+                raise ValidationError({"default_value": exc.messages}) from exc
+
+        has_entries = self.content_type_id and self.content_type.entries.exists()
+        if has_entries and self.required and not self.has_default and not self.pk:
+            raise ValidationError(
+                {
+                    "required": (
+                        "Existing entries require a default or migration strategy."
+                    )
+                }
+            )
+
+        if self.pk and has_entries and not getattr(self, "_migration_strategy", None):
+            previous = type(self).all_objects.get(pk=self.pk)
+            if previous.key != self.key or previous.field_type != self.field_type:
+                raise ValidationError(
+                    "Changing a field key or type requires a migration strategy."
+                )
+
+            schema_changed = any(
+                (
+                    previous.required != self.required,
+                    previous.has_default != self.has_default,
+                    previous.default_value != self.default_value,
+                    previous.settings != self.settings,
+                )
+            )
+            if schema_changed:
+                for entry in self.content_type.entries.all():
+                    if self.key not in entry.data or entry.data[self.key] is None:
+                        if self.required and not self.has_default:
+                            raise ValidationError(
+                                "This change would invalidate existing entries; "
+                                "provide a migration strategy."
+                            )
+                        continue
+                    try:
+                        validate_value(self, entry.data[self.key], entry=entry)
+                    except ValidationError as exc:
+                        raise ValidationError(
+                            "This change would invalidate existing entries; "
+                            "provide a migration strategy."
+                        ) from exc
+
+    @transaction.atomic
+    def save(self, *args, migration_strategy=None, **kwargs):
+        self._migration_strategy = migration_strategy
+        self.full_clean()
+        result = super().save(*args, **kwargs)
+        ContentType.objects.filter(pk=self.content_type_id).update(
+            schema_version=F("schema_version") + 1
+        )
+        self.content_type.refresh_from_db(fields=["schema_version"])
+        return result
+
+    @transaction.atomic
+    def delete(self, using=None, keep_parents=False, migration_strategy=None):
+        has_values = self.content_type.entries.filter(
+            data__has_key=self.key
+        ).exists()
+        if has_values and not migration_strategy:
+            raise ValidationError(
+                "Deleting a populated field requires a migration strategy."
+            )
+        result = super().delete(using=using, keep_parents=keep_parents)
+        ContentType.objects.filter(pk=self.content_type_id).update(
+            schema_version=F("schema_version") + 1
+        )
+        self.content_type.refresh_from_db(fields=["schema_version"])
+        return result
+
+    def __str__(self):
+        return f"{self.content_type}: {self.label}"
+
+
 class ContentEntry(BaseModel):
     title = models.CharField(max_length=255)
 
     slug = models.SlugField()
 
     content = models.TextField(blank=True)
+
+    data = models.JSONField(default=dict, blank=True)
 
     status = models.CharField(
         max_length=20,
@@ -69,6 +198,26 @@ class ContentEntry(BaseModel):
         null=True,
         blank=True,
     )
+
+    current_draft_revision = models.ForeignKey(
+        "ContentRevision",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="draft_for_entries",
+    )
+
+    published_revision = models.ForeignKey(
+        "ContentRevision",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="published_for_entries",
+    )
+
+    scheduled_for = models.DateTimeField(null=True, blank=True)
+
+    workflow_version = models.PositiveBigIntegerField(default=0)
 
     class Meta:
         # Human-readable names (Admin)
@@ -108,20 +257,83 @@ class ContentEntry(BaseModel):
             
         
 
-    def publish(self):
-        self.status = ContentStatus.PUBLISHED
+    def clean(self):
+        super().clean()
+        if (
+            self.content_type_id
+            and self.organization_id
+            and self.content_type.organization_id != self.organization_id
+        ):
+            raise ValidationError(
+                {"content_type": "Content type must belong to the organization."}
+            )
+        if self.content_type_id:
+            from content.validation import validate_entry_data
 
-        self.published_at = timezone.now()
+            self.data = validate_entry_data(self.content_type, self.data, entry=self)
 
-        self.save(
-            update_fields=[
-                "status",
-                "published_at",
-            ]
-        )
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        return super().save(*args, **kwargs)
 
     def __str__(self):
         return self.title
+
+
+class ImmutableRevisionQuerySet(models.QuerySet):
+    def delete(self):
+        raise TypeError("Content revisions are immutable and cannot be deleted.")
+
+    def update(self, **kwargs):
+        raise TypeError("Content revisions are immutable and cannot be updated.")
+
+
+class ImmutableRevisionManager(
+    models.Manager.from_queryset(ImmutableRevisionQuerySet)
+):
+    pass
+
+
+class ContentRevision(TimestampMixin):
+    objects = ImmutableRevisionManager()
+
+    entry = models.ForeignKey(
+        ContentEntry,
+        on_delete=models.CASCADE,
+        related_name="revisions",
+    )
+    number = models.PositiveIntegerField()
+    title = models.CharField(max_length=255)
+    content = models.TextField(blank=True)
+    data = models.JSONField(default=dict)
+    schema_context = models.JSONField(default=dict)
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="content_revisions",
+    )
+    change_message = models.CharField(max_length=255, blank=True)
+
+    class Meta:
+        ordering = ["-number"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["entry", "number"],
+                name="unique_entry_revision_number",
+            )
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.pk is not None:
+            raise TypeError("Content revisions are immutable and cannot be updated.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, using=None, keep_parents=False):
+        raise TypeError("Content revisions are immutable and cannot be deleted.")
+
+    def __str__(self):
+        return f"{self.entry} revision {self.number}"
 
 
 class AppendOnlyQuerySet(models.QuerySet):
