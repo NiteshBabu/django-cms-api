@@ -3,8 +3,10 @@ from io import StringIO
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core import signing
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
+from django.test import override_settings
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -659,6 +661,295 @@ class EditorialWorkflowAPITests(ContentAPITestCase):
             response.data["errors"][0]["code"],
             "invalid_transition",
         )
+
+
+class HeadlessAPIContractTests(ContentAPITestCase):
+    def setUp(self):
+        self.entry = self.create_entry(slug="api-contract", title="Draft title")
+
+    def publish_entry(self, entry=None):
+        entry = entry or self.entry
+        self.authenticate(self.owner)
+        response = self.client.post(
+            f"/api/management/entries/{entry.id}/publish/",
+            {},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        entry.refresh_from_db()
+        return entry
+
+    def create_draft_revision(self, entry=None):
+        entry = entry or self.entry
+        self.authenticate(self.editor)
+        response = self.client.post(
+            f"/api/management/entries/{entry.id}/draft/",
+            {"change_message": "Preview draft"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        entry.refresh_from_db()
+        return entry
+
+    def test_anonymous_delivery_never_returns_drafts_or_deleted_entries(self):
+        published = self.create_entry(slug="published-contract")
+        self.publish_entry(published)
+        published.delete()
+        self.client.force_authenticate(user=None)
+
+        response = self.client.get(
+            f"/api/delivery/entries/?organization={self.organization.id}"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 0)
+
+    def test_delivery_etag_supports_conditional_requests(self):
+        self.publish_entry()
+        self.client.force_authenticate(user=None)
+        url = f"/api/delivery/entries/?organization={self.organization.id}"
+
+        first = self.client.get(url)
+        second = self.client.get(url, HTTP_IF_NONE_MATCH=first["ETag"])
+
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+        self.assertIn("ETag", first)
+        self.assertEqual(second.status_code, status.HTTP_304_NOT_MODIFIED)
+        self.assertEqual(second["ETag"], first["ETag"])
+
+    def test_etag_changes_when_a_new_revision_is_published(self):
+        self.publish_entry()
+        self.client.force_authenticate(user=None)
+        url = f"/api/delivery/entries/?organization={self.organization.id}"
+        first = self.client.get(url)
+
+        self.authenticate(self.editor)
+        self.client.post(
+            f"/api/management/entries/{self.entry.id}/draft/",
+            {"title": "New published title"},
+            format="json",
+        )
+        self.authenticate(self.owner)
+        self.client.post(
+            f"/api/management/entries/{self.entry.id}/publish/",
+            {},
+            format="json",
+        )
+        self.client.force_authenticate(user=None)
+
+        second = self.client.get(url, HTTP_IF_NONE_MATCH=first["ETag"])
+        self.assertEqual(second.status_code, status.HTTP_200_OK)
+        self.assertNotEqual(second["ETag"], first["ETag"])
+
+    def test_delivery_detail_uses_published_revision_and_etag(self):
+        self.publish_entry()
+        self.client.force_authenticate(user=None)
+        url = (
+            f"/api/delivery/entries/{self.entry.slug}/"
+            f"?organization={self.organization.id}"
+        )
+
+        response = self.client.get(url)
+        cached = self.client.get(url, HTTP_IF_NONE_MATCH=response["ETag"])
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["title"], "Draft title")
+        self.assertEqual(cached.status_code, status.HTTP_304_NOT_MODIFIED)
+
+    def test_selected_fields_and_filters_are_bounded(self):
+        self.publish_entry()
+        self.client.force_authenticate(user=None)
+        base = f"/api/delivery/entries/?organization={self.organization.id}"
+
+        selected = self.client.get(
+            f"{base}&slug={self.entry.slug}&fields=id,title"
+        )
+        invalid = self.client.get(f"{base}&fields=id,unknown")
+        nested = self.client.get(f"{base}&expand=author.profile")
+
+        self.assertEqual(set(selected.data["results"][0]), {"id", "title"})
+        self.assertEqual(invalid.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(nested.status_code, status.HTTP_400_BAD_REQUEST)
+
+    @override_settings(DELIVERY_MAX_EXPANSIONS=1)
+    def test_relation_expansion_has_a_hard_limit(self):
+        self.publish_entry()
+        self.client.force_authenticate(user=None)
+
+        response = self.client.get(
+            f"/api/delivery/entries/?organization={self.organization.id}"
+            "&expand=related,another"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_relation_expansion_only_returns_published_same_tenant_entries(self):
+        relation_field = ContentField.objects.create(
+            content_type=self.article_type,
+            key="related",
+            label="Related",
+            field_type="relation",
+        )
+        target = self.create_entry(slug="relation-target")
+        source = self.create_entry(
+            slug="relation-source",
+            data={relation_field.key: target.id},
+        )
+        self.publish_entry(target)
+        self.publish_entry(source)
+        self.client.force_authenticate(user=None)
+
+        response = self.client.get(
+            f"/api/delivery/entries/?organization={self.organization.id}"
+            f"&slug={source.slug}&expand=related"
+        )
+
+        related = response.data["results"][0]["data"]["related"]
+        self.assertEqual(related["id"], target.id)
+        self.assertEqual(related["slug"], target.slug)
+
+    def test_expanded_relation_revision_changes_invalidate_etag(self):
+        ContentField.objects.create(
+            content_type=self.article_type,
+            key="related",
+            label="Related",
+            field_type="relation",
+        )
+        target = self.create_entry(slug="etag-target")
+        source = self.create_entry(slug="etag-source", data={"related": target.id})
+        self.publish_entry(target)
+        self.publish_entry(source)
+        self.client.force_authenticate(user=None)
+        url = (
+            f"/api/delivery/entries/?organization={self.organization.id}"
+            f"&slug={source.slug}&expand=related"
+        )
+        first = self.client.get(url)
+
+        self.authenticate(self.editor)
+        self.client.post(
+            f"/api/management/entries/{target.id}/draft/",
+            {"title": "Changed related title"},
+            format="json",
+        )
+        self.authenticate(self.owner)
+        self.client.post(
+            f"/api/management/entries/{target.id}/publish/",
+            {},
+            format="json",
+        )
+        self.client.force_authenticate(user=None)
+        second = self.client.get(url, HTTP_IF_NONE_MATCH=first["ETag"])
+
+        self.assertEqual(second.status_code, status.HTTP_200_OK)
+        self.assertNotEqual(second["ETag"], first["ETag"])
+
+    def test_preview_token_reads_draft_without_exposing_other_tenants(self):
+        self.create_draft_revision()
+        response = self.client.post(
+            f"/api/management/entries/{self.entry.id}/preview-token/",
+            {},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.client.force_authenticate(user=None)
+
+        preview = self.client.get(f"/api/preview/{response.data['token']}/")
+        mismatched_token = signing.dumps(
+            {
+                "organization_id": self.other_organization.id,
+                "entry_id": self.entry.id,
+                "revision_id": self.entry.current_draft_revision_id,
+            },
+            salt="content.preview",
+        )
+        mismatched = self.client.get(f"/api/preview/{mismatched_token}/")
+
+        self.assertEqual(preview.status_code, status.HTTP_200_OK)
+        self.assertEqual(preview.data["id"], self.entry.id)
+        self.assertEqual(mismatched.status_code, status.HTTP_404_NOT_FOUND)
+
+    @override_settings(PREVIEW_TOKEN_MAX_AGE=-1)
+    def test_expired_preview_token_is_rejected(self):
+        self.create_draft_revision()
+        response = self.client.post(
+            f"/api/management/entries/{self.entry.id}/preview-token/",
+            {},
+            format="json",
+        )
+        self.client.force_authenticate(user=None)
+
+        preview = self.client.get(f"/api/preview/{response.data['token']}/")
+
+        self.assertEqual(preview.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_management_and_delivery_contracts_are_separate(self):
+        self.publish_entry()
+        management = self.client.get(
+            f"/api/management/entries/{self.entry.id}/"
+        )
+        self.client.force_authenticate(user=None)
+        delivery = self.client.get(
+            f"/api/delivery/entries/{self.entry.slug}/"
+            f"?organization={self.organization.id}"
+        )
+
+        self.assertIn("workflow_version", management.data)
+        self.assertIn("organization", management.data)
+        self.assertNotIn("workflow_version", delivery.data)
+        self.assertNotIn("organization", delivery.data)
+
+    def test_management_field_and_entry_delete_endpoints(self):
+        self.authenticate(self.admin)
+        document_type = ContentType.objects.create(
+            name="Temporary",
+            slug="temporary",
+            organization=self.organization,
+        )
+        field = ContentField.objects.create(
+            content_type=document_type,
+            key="summary",
+            label="Summary",
+            field_type="text",
+        )
+        field_url = (
+            f"/api/management/document-types/{document_type.id}/fields/"
+            f"{field.id}/"
+        )
+
+        update = self.client.patch(
+            field_url,
+            {"label": "Short summary"},
+            format="json",
+        )
+        delete_field = self.client.delete(
+            f"{field_url}?migration_strategy=remove-unused-field"
+        )
+        self.authenticate(self.editor)
+        delete_entry = self.client.delete(
+            f"/api/management/entries/{self.entry.id}/"
+        )
+
+        self.assertEqual(update.status_code, status.HTTP_200_OK)
+        self.assertEqual(update.data["label"], "Short summary")
+        self.assertEqual(delete_field.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(delete_entry.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(ContentEntry.objects.filter(pk=self.entry.id).exists())
+
+    def test_revision_detail_is_tenant_scoped_and_read_only(self):
+        self.create_draft_revision()
+        revision = self.entry.current_draft_revision
+
+        response = self.client.get(
+            f"/api/management/entries/{self.entry.id}/revisions/{revision.id}/"
+        )
+        mutation = self.client.delete(
+            f"/api/management/entries/{self.entry.id}/revisions/{revision.id}/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["id"], revision.id)
+        self.assertEqual(mutation.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
 
 
 class PublishContentAPITests(ContentAPITestCase):

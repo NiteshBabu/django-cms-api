@@ -36,7 +36,23 @@ class ContentFieldSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         content_type = self.context["content_type"]
-        candidate = ContentField(content_type=content_type, **attrs)
+        values = {
+            "key": self.instance.key if self.instance else None,
+            "label": self.instance.label if self.instance else None,
+            "field_type": self.instance.field_type if self.instance else None,
+            "order": self.instance.order if self.instance else 0,
+            "required": self.instance.required if self.instance else False,
+            "has_default": self.instance.has_default if self.instance else False,
+            "default_value": self.instance.default_value if self.instance else None,
+            "settings": self.instance.settings if self.instance else {},
+        }
+        values.update(attrs)
+        candidate = ContentField(content_type=content_type, **values)
+        if self.instance:
+            candidate.pk = self.instance.pk
+            candidate._state.adding = False
+            candidate._state.db = self.instance._state.db
+            candidate._migration_strategy = self.context.get("migration_strategy")
         try:
             candidate.full_clean(exclude=["content_type"])
         except DjangoValidationError as exc:
@@ -44,6 +60,19 @@ class ContentFieldSerializer(serializers.ModelSerializer):
                 getattr(exc, "message_dict", {"non_field_errors": exc.messages})
             ) from exc
         return attrs
+
+    def update(self, instance, validated_data):
+        for key, value in validated_data.items():
+            setattr(instance, key, value)
+        try:
+            instance.save(
+                migration_strategy=self.context.get("migration_strategy")
+            )
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(
+                getattr(exc, "message_dict", {"non_field_errors": exc.messages})
+            ) from exc
+        return instance
 
 
 class ContentTypeSerializer(serializers.ModelSerializer):
@@ -110,6 +139,7 @@ class ContentEntrySerializer(serializers.ModelSerializer):
             "published_at",
             "created_at",
             "organization",
+            "content_type",
             "org_name",
             "org_user",
         ]
@@ -121,11 +151,71 @@ class DeliveryContentEntrySerializer(serializers.ModelSerializer):
         source="published_revision.content",
         read_only=True,
     )
-    data = serializers.JSONField(source="published_revision.data", read_only=True)
+    data = serializers.SerializerMethodField()
 
     class Meta:
         model = ContentEntry
         fields = ["id", "title", "slug", "content", "data", "published_at"]
+
+    @extend_schema_field(OpenApiTypes.OBJECT)
+    def get_data(self, entry):
+        data = dict(entry.published_revision.data)
+        relation_fields = {
+            field["key"]
+            for field in entry.published_revision.schema_context.get("fields", [])
+            if field.get("type") == "relation"
+        }
+        cache = self.context.setdefault("relation_cache", {})
+        for key in self.context.get("expand", set()) & relation_fields:
+            related_id = data.get(key)
+            if not isinstance(related_id, int):
+                continue
+            cache_key = (entry.organization_id, related_id)
+            if cache_key not in cache:
+                related = ContentEntry.objects.filter(
+                    pk=related_id,
+                    organization_id=entry.organization_id,
+                    content_type__is_deleted=False,
+                    status="published",
+                    published_revision__isnull=False,
+                ).select_related("published_revision").first()
+                cache[cache_key] = (
+                    {
+                        "id": related.id,
+                        "slug": related.slug,
+                        "title": related.published_revision.title,
+                    }
+                    if related
+                    else None
+                )
+            data[key] = cache[cache_key]
+        return data
+
+    def to_representation(self, instance):
+        representation = super().to_representation(instance)
+        selected_fields = self.context.get("selected_fields")
+        if selected_fields:
+            return {
+                key: value
+                for key, value in representation.items()
+                if key in selected_fields
+            }
+        return representation
+
+
+class PreviewContentSerializer(serializers.ModelSerializer):
+    id = serializers.IntegerField(source="entry.id", read_only=True)
+    slug = serializers.CharField(source="entry.slug", read_only=True)
+
+    class Meta:
+        model = ContentRevision
+        fields = ["id", "title", "slug", "content", "data", "created_at"]
+
+
+class PreviewTokenResponseSerializer(serializers.Serializer):
+    token = serializers.CharField()
+    preview_url = serializers.URLField()
+    expires_in = serializers.IntegerField()
 
 
 class ContentEntryCreateSerializer(serializers.ModelSerializer):

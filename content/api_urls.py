@@ -3,13 +3,19 @@ from django.urls import path
 from content.views import (
     CancelScheduleContentView,
     ContentEntryCreateListView,
+    ContentEntryDetailView,
+    ContentFieldDetailView,
     ContentFieldListCreateView,
+    ContentRevisionDetailView,
     ContentRevisionListView,
     ContentTypeDetailView,
     ContentTypeListCreateView,
+    DeliveryContentEntryDetailView,
     DeliveryContentEntryListView,
     DraftContentView,
     ManagementContentEntryListView,
+    PreviewContentView,
+    PreviewTokenView,
     PublishContentView,
     RestoreRevisionView,
     ScheduleContentView,
@@ -21,6 +27,16 @@ urlpatterns = [
         "delivery/entries/",
         DeliveryContentEntryListView.as_view(),
         name="delivery-entry-list",
+    ),
+    path(
+        "delivery/entries/<slug:slug>/",
+        DeliveryContentEntryDetailView.as_view(),
+        name="delivery-entry-detail",
+    ),
+    path(
+        "preview/<str:token>/",
+        PreviewContentView.as_view(),
+        name="preview-content",
     ),
     path(
         "management/document-types/",
@@ -38,6 +54,11 @@ urlpatterns = [
         name="document-field-list",
     ),
     path(
+        "management/document-types/<int:content_type_id>/fields/<int:pk>/",
+        ContentFieldDetailView.as_view(),
+        name="document-field-detail",
+    ),
+    path(
         "management/entries/",
         ManagementContentEntryListView.as_view(),
         name="management-entry-list",
@@ -46,6 +67,11 @@ urlpatterns = [
         "management/entries/create/",
         ContentEntryCreateListView.as_view(),
         name="management-entry-create",
+    ),
+    path(
+        "management/entries/<int:pk>/",
+        ContentEntryDetailView.as_view(),
+        name="management-entry-detail",
     ),
     path(
         "management/entries/<int:pk>/draft/",
@@ -76,6 +102,16 @@ urlpatterns = [
         "management/entries/<int:pk>/revisions/",
         ContentRevisionListView.as_view(),
         name="management-entry-revision-list",
+    ),
+    path(
+        "management/entries/<int:pk>/revisions/<int:revision_id>/",
+        ContentRevisionDetailView.as_view(),
+        name="management-entry-revision-detail",
+    ),
+    path(
+        "management/entries/<int:pk>/preview-token/",
+        PreviewTokenView.as_view(),
+        name="management-entry-preview-token",
     ),
     path(
         "management/entries/<int:pk>/revisions/<int:revision_id>/restore/",

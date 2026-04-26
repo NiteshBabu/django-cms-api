@@ -125,6 +125,10 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 AUTH_USER_MODEL = "users.User"
 
+PREVIEW_TOKEN_MAX_AGE = int(os.getenv("PREVIEW_TOKEN_MAX_AGE", "300"))
+DELIVERY_MAX_EXPANSIONS = int(os.getenv("DELIVERY_MAX_EXPANSIONS", "3"))
+DELIVERY_MAX_SELECTED_FIELDS = int(os.getenv("DELIVERY_MAX_SELECTED_FIELDS", "6"))
+
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
         "rest_framework_simplejwt.authentication.JWTAuthentication",
