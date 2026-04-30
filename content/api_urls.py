@@ -1,6 +1,10 @@
 from django.urls import path
 
 from content.views import (
+    BlockDefinitionDetailView,
+    BlockDefinitionListCreateView,
+    BlockFieldDetailView,
+    BlockFieldListCreateView,
     CancelScheduleContentView,
     ContentEntryCreateListView,
     ContentEntryDetailView,
@@ -37,6 +41,26 @@ urlpatterns = [
         "preview/<str:token>/",
         PreviewContentView.as_view(),
         name="preview-content",
+    ),
+    path(
+        "management/blocks/",
+        BlockDefinitionListCreateView.as_view(),
+        name="block-definition-list",
+    ),
+    path(
+        "management/blocks/<int:pk>/",
+        BlockDefinitionDetailView.as_view(),
+        name="block-definition-detail",
+    ),
+    path(
+        "management/blocks/<int:block_definition_id>/fields/",
+        BlockFieldListCreateView.as_view(),
+        name="block-field-list",
+    ),
+    path(
+        "management/blocks/<int:block_definition_id>/fields/<int:pk>/",
+        BlockFieldDetailView.as_view(),
+        name="block-field-detail",
     ),
     path(
         "management/document-types/",

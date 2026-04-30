@@ -6,6 +6,8 @@ from django.utils.html import format_html
 
 from .models import (
     AuditLog,
+    BlockDefinition,
+    BlockField,
     ContentEntry,
     ContentField,
     ContentRevision,
@@ -39,6 +41,41 @@ class SoftDeleteAdminMixin:
         )
 
 
+class BlockFieldInline(admin.TabularInline):
+    model = BlockField
+    extra = 0
+    can_delete = False
+    fields = (
+        "key",
+        "label",
+        "field_type",
+        "order",
+        "required",
+        "has_default",
+        "default_value",
+        "settings",
+    )
+    ordering = ("order", "id")
+
+
+@admin.register(BlockDefinition)
+class BlockDefinitionAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
+    inlines = (BlockFieldInline,)
+    list_display = (
+        "name",
+        "key",
+        "version",
+        "schema_version",
+        "organization",
+        "is_deleted",
+    )
+    list_filter = ("organization", "version", "is_deleted")
+    search_fields = ("name", "key", "organization__name")
+    autocomplete_fields = ("organization",)
+    readonly_fields = ("schema_version", "created_at", "updated_at")
+    ordering = ("organization__name", "name", "version")
+
+
 class ContentFieldInline(admin.TabularInline):
     model = ContentField
     extra = 0
@@ -64,13 +101,14 @@ class ContentTypeAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         "slug",
         "organization",
         "schema_version",
+        "is_page",
         "active_entry_count",
         "is_deleted",
         "created_at",
         "updated_at",
     )
     list_display_links = ("name", "slug", "organization")
-    list_filter = ("is_deleted", "organization", "created_at")
+    list_filter = ("is_page", "is_deleted", "organization", "created_at")
     search_fields = ("name", "slug", "organization__name", "organization__slug")
     autocomplete_fields = ("organization",)
     prepopulated_fields = {"slug": ("name",)}
@@ -87,7 +125,15 @@ class ContentTypeAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     fieldsets = (
         (
             "Content type",
-            {"fields": ("name", "slug", "organization", "schema_version")},
+            {
+                "fields": (
+                    "name",
+                    "slug",
+                    "organization",
+                    "is_page",
+                    "schema_version",
+                )
+            },
         ),
         (
             "Usage",

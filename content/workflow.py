@@ -25,7 +25,12 @@ def _check_version(entry, expected_version):
 
 
 def _schema_context(entry):
+    from content.block_schema import collect_block_schema_context
+
     content_type = entry.content_type
+    fields = list(
+        content_type.fields.filter(is_deleted=False).order_by("order", "id")
+    )
     return {
         "content_type_id": content_type.id,
         "content_type_slug": content_type.slug,
@@ -41,10 +46,12 @@ def _schema_context(entry):
                 "default_value": field.default_value,
                 "settings": field.settings,
             }
-            for field in content_type.fields.filter(is_deleted=False).order_by(
-                "order", "id"
-            )
+            for field in fields
         ],
+        "blocks": collect_block_schema_context(
+            content_type.organization,
+            fields,
+        ),
     }
 
 

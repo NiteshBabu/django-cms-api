@@ -41,6 +41,8 @@ from organizations.policies import can_manage_organization
 from organizations.services import can_create_content, can_publish_content
 
 from .models import (
+    BlockDefinition,
+    BlockField,
     ContentEntry,
     ContentField,
     ContentRevision,
@@ -48,6 +50,8 @@ from .models import (
     ContentType,
 )
 from .serializers import (
+    BlockDefinitionSerializer,
+    BlockFieldSerializer,
     ContentEntryCreateSerializer,
     ContentEntrySerializer,
     ContentFieldSerializer,
@@ -101,6 +105,125 @@ DELIVERY_PARAMETERS = [
         description="Bounded comma-separated relation field keys; one level only.",
     ),
 ]
+
+
+class BlockDefinitionListCreateView(ListCreateAPIView):
+    serializer_class = BlockDefinitionSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        organization_id = self.request.query_params.get("organization")
+        if not organization_id:
+            raise ValidationError({"organization": "This query parameter is required."})
+        return BlockDefinition.objects.filter(
+            organization_id=organization_id,
+            organization__memberships__user=self.request.user,
+        ).prefetch_related("fields")
+
+
+class BlockDefinitionDetailView(RetrieveUpdateDestroyAPIView):
+    serializer_class = BlockDefinitionSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        return BlockDefinition.objects.filter(
+            organization__memberships__user=self.request.user
+        ).prefetch_related("fields")
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context["migration_strategy"] = self.request.query_params.get(
+            "migration_strategy"
+        )
+        return context
+
+    def require_management_permission(self, definition):
+        if not can_manage_organization(self.request.user, definition.organization):
+            self.permission_denied(self.request, message="Permission denied.")
+
+    def perform_update(self, serializer):
+        self.require_management_permission(self.get_object())
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        self.require_management_permission(instance)
+        try:
+            instance.delete(
+                migration_strategy=self.request.query_params.get(
+                    "migration_strategy"
+                )
+            )
+        except DjangoValidationError as exc:
+            raise ValidationError(exc.messages) from exc
+
+
+class BlockFieldListCreateView(ListCreateAPIView):
+    serializer_class = BlockFieldSerializer
+    permission_classes = [IsAuthenticated]
+    pagination_class = None
+
+    def get_definition(self):
+        definition = get_object_or_404(
+            BlockDefinition,
+            pk=self.kwargs["block_definition_id"],
+        )
+        if not can_manage_organization(self.request.user, definition.organization):
+            self.permission_denied(self.request, message="Permission denied.")
+        return definition
+
+    def get_queryset(self):
+        return BlockField.objects.filter(block_definition=self.get_definition())
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        if not getattr(self, "swagger_fake_view", False):
+            context["block_definition"] = self.get_definition()
+        return context
+
+    def perform_create(self, serializer):
+        serializer.save(block_definition=self.get_definition())
+
+
+class BlockFieldDetailView(RetrieveUpdateDestroyAPIView):
+    serializer_class = BlockFieldSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        return BlockField.objects.filter(
+            block_definition_id=self.kwargs["block_definition_id"],
+            block_definition__organization__memberships__user=self.request.user,
+        ).select_related("block_definition__organization")
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        if getattr(self, "swagger_fake_view", False):
+            return context
+        field = self.get_object()
+        if not can_manage_organization(
+            self.request.user,
+            field.block_definition.organization,
+        ):
+            self.permission_denied(self.request, message="Permission denied.")
+        context["block_definition"] = field.block_definition
+        context["migration_strategy"] = self.request.query_params.get(
+            "migration_strategy"
+        )
+        return context
+
+    def perform_destroy(self, instance):
+        if not can_manage_organization(
+            self.request.user,
+            instance.block_definition.organization,
+        ):
+            self.permission_denied(self.request, message="Permission denied.")
+        try:
+            instance.delete(
+                migration_strategy=self.request.query_params.get(
+                    "migration_strategy"
+                )
+            )
+        except DjangoValidationError as exc:
+            raise ValidationError(exc.messages) from exc
 
 
 class ContentTypeListCreateView(ListCreateAPIView):

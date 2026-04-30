@@ -54,6 +54,7 @@ field_registry.register(
 )
 field_registry.register(FieldType("relation", (int,)))
 field_registry.register(FieldType("media_reference", (int, str)))
+field_registry.register(FieldType("blocks", (list,)))
 
 ALLOWED_SETTINGS = {
     "min_length",
@@ -64,6 +65,9 @@ ALLOWED_SETTINGS = {
     "choices",
     "unique",
     "validators",
+    "allowed_blocks",
+    "max_blocks",
+    "max_depth",
 }
 
 
@@ -113,6 +117,25 @@ def validate_field_settings(field_type, settings):
         raise ValidationError("validators must be a list of registered names.")
     if "unique" in settings and not isinstance(settings["unique"], bool):
         raise ValidationError("unique must be a boolean.")
+
+    block_settings = {"allowed_blocks", "max_blocks", "max_depth"}
+    if set(settings) & block_settings and field_type != "blocks":
+        raise ValidationError("Block settings are only valid for blocks fields.")
+    if "allowed_blocks" in settings:
+        allowed = settings["allowed_blocks"]
+        if not isinstance(allowed, list) or not all(
+            isinstance(item, str) and item for item in allowed
+        ):
+            raise ValidationError("allowed_blocks must be a list of type keys.")
+        if len(allowed) != len(set(allowed)):
+            raise ValidationError("allowed_blocks cannot contain duplicates.")
+    for key in ("max_blocks", "max_depth"):
+        if key in settings and (
+            not isinstance(settings[key], int)
+            or isinstance(settings[key], bool)
+            or settings[key] < 1
+        ):
+            raise ValidationError(f"{key} must be a positive integer.")
 
     minimum = settings.get("min_length")
     maximum = settings.get("max_length")

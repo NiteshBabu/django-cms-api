@@ -20,6 +20,7 @@ class ContentFieldType(models.TextChoices):
     JSON = "json", "JSON"
     RELATION = "relation", "Relation"
     MEDIA_REFERENCE = "media_reference", "Media reference"
+    BLOCKS = "blocks", "Blocks"
 
 
 class ContentType(BaseModel):
@@ -34,6 +35,8 @@ class ContentType(BaseModel):
     )
 
     schema_version = models.PositiveIntegerField(default=1, editable=False)
+
+    is_page = models.BooleanField(default=False)
 
     class Meta:
         unique_together = (
@@ -71,10 +74,12 @@ class ContentField(BaseModel):
 
     def clean(self):
         super().clean()
+        from content.blocks import validate_allowed_block_keys
         from content.fields import validate_field_settings
         from content.validation import validate_value, validator_registry
 
         validate_field_settings(self.field_type, self.settings)
+        validate_allowed_block_keys(self)
         for validator_name in self.settings.get("validators", []):
             validator_registry.get(validator_name)
         if not self.has_default and self.default_value is not None:
@@ -158,6 +163,155 @@ class ContentField(BaseModel):
 
     def __str__(self):
         return f"{self.content_type}: {self.label}"
+
+
+class BlockDefinition(BaseModel):
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        related_name="block_definitions",
+    )
+    name = models.CharField(max_length=100)
+    key = models.SlugField(max_length=100)
+    version = models.PositiveIntegerField(default=1)
+    schema_version = models.PositiveIntegerField(default=1, editable=False)
+
+    class Meta:
+        ordering = ["name", "version"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "key", "version"],
+                name="unique_org_block_key_version",
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.pk and not getattr(self, "_migration_strategy", None):
+            from content.blocks import block_definition_is_used
+
+            previous = type(self).all_objects.get(pk=self.pk)
+            identity_changed = (
+                previous.key != self.key or previous.version != self.version
+            )
+            if identity_changed and block_definition_is_used(previous):
+                raise ValidationError(
+                    "Changing a used block key or version requires a migration "
+                    "strategy."
+                )
+
+    def save(self, *args, migration_strategy=None, **kwargs):
+        self._migration_strategy = migration_strategy
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    def delete(self, using=None, keep_parents=False, migration_strategy=None):
+        from content.blocks import block_definition_is_used
+
+        if block_definition_is_used(self) and not migration_strategy:
+            raise ValidationError(
+                "Deleting a used block version requires a migration strategy."
+            )
+        return super().delete(using=using, keep_parents=keep_parents)
+
+    def __str__(self):
+        return f"{self.name} v{self.version}"
+
+
+class BlockField(BaseModel):
+    block_definition = models.ForeignKey(
+        BlockDefinition,
+        on_delete=models.CASCADE,
+        related_name="fields",
+    )
+    key = models.SlugField(max_length=100)
+    label = models.CharField(max_length=100)
+    field_type = models.CharField(max_length=30, choices=ContentFieldType.choices)
+    order = models.PositiveIntegerField(default=0)
+    required = models.BooleanField(default=False)
+    has_default = models.BooleanField(default=False)
+    default_value = models.JSONField(null=True, blank=True)
+    settings = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ["order", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["block_definition", "key"],
+                name="unique_block_field_key",
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        from content.blocks import (
+            block_definition_is_used,
+            validate_allowed_block_keys,
+            validate_block_field_schema,
+        )
+        from content.fields import validate_field_settings
+        from content.validation import validate_value, validator_registry
+
+        validate_field_settings(self.field_type, self.settings)
+        validate_allowed_block_keys(self)
+        for validator_name in self.settings.get("validators", []):
+            validator_registry.get(validator_name)
+        if not self.has_default and self.default_value is not None:
+            raise ValidationError(
+                {"default_value": "Set has_default to use a default value."}
+            )
+        if self.has_default:
+            try:
+                validate_value(self, self.default_value)
+            except ValidationError as exc:
+                raise ValidationError({"default_value": exc.messages}) from exc
+        validate_block_field_schema(self)
+
+        if self.pk and not getattr(self, "_migration_strategy", None):
+            previous = type(self).all_objects.get(pk=self.pk)
+            schema_changed = any(
+                (
+                    previous.key != self.key,
+                    previous.field_type != self.field_type,
+                    previous.required != self.required,
+                    previous.has_default != self.has_default,
+                    previous.default_value != self.default_value,
+                    previous.settings != self.settings,
+                )
+            )
+            if schema_changed and block_definition_is_used(self.block_definition):
+                raise ValidationError(
+                    "Changing a used block schema requires a migration strategy."
+                )
+
+    @transaction.atomic
+    def save(self, *args, migration_strategy=None, **kwargs):
+        self._migration_strategy = migration_strategy
+        self.full_clean()
+        result = super().save(*args, **kwargs)
+        BlockDefinition.objects.filter(pk=self.block_definition_id).update(
+            schema_version=F("schema_version") + 1
+        )
+        self.block_definition.refresh_from_db(fields=["schema_version"])
+        return result
+
+    @transaction.atomic
+    def delete(self, using=None, keep_parents=False, migration_strategy=None):
+        from content.blocks import block_definition_is_used
+
+        if block_definition_is_used(self.block_definition) and not migration_strategy:
+            raise ValidationError(
+                "Deleting a used block field requires a migration strategy."
+            )
+        result = super().delete(using=using, keep_parents=keep_parents)
+        BlockDefinition.objects.filter(pk=self.block_definition_id).update(
+            schema_version=F("schema_version") + 1
+        )
+        self.block_definition.refresh_from_db(fields=["schema_version"])
+        return result
+
+    def __str__(self):
+        return f"{self.block_definition}: {self.label}"
 
 
 class ContentEntry(BaseModel):

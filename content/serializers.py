@@ -7,7 +7,14 @@ from organizations.policies import can_manage_organization
 from organizations.serializers import OrganizationSerializer
 from organizations.services import can_create_content
 
-from .models import ContentEntry, ContentField, ContentRevision, ContentType
+from .models import (
+    BlockDefinition,
+    BlockField,
+    ContentEntry,
+    ContentField,
+    ContentRevision,
+    ContentType,
+)
 from .validation import validate_entry_data
 from .workflow import create_content_entry
 
@@ -86,6 +93,7 @@ class ContentTypeSerializer(serializers.ModelSerializer):
             "slug",
             "organization",
             "schema_version",
+            "is_page",
             "fields",
             "created_at",
         ]
@@ -95,6 +103,99 @@ class ContentTypeSerializer(serializers.ModelSerializer):
         if not can_manage_organization(self.context["request"].user, organization):
             raise serializers.ValidationError("Insufficient permissions.")
         return organization
+
+
+class BlockFieldSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = BlockField
+        fields = [
+            "id",
+            "key",
+            "label",
+            "field_type",
+            "order",
+            "required",
+            "has_default",
+            "default_value",
+            "settings",
+        ]
+        read_only_fields = ["id"]
+
+    def validate(self, attrs):
+        definition = self.context["block_definition"]
+        values = {
+            "key": self.instance.key if self.instance else None,
+            "label": self.instance.label if self.instance else None,
+            "field_type": self.instance.field_type if self.instance else None,
+            "order": self.instance.order if self.instance else 0,
+            "required": self.instance.required if self.instance else False,
+            "has_default": self.instance.has_default if self.instance else False,
+            "default_value": self.instance.default_value if self.instance else None,
+            "settings": self.instance.settings if self.instance else {},
+        }
+        values.update(attrs)
+        candidate = BlockField(block_definition=definition, **values)
+        if self.instance:
+            candidate.pk = self.instance.pk
+            candidate._state.adding = False
+            candidate._state.db = self.instance._state.db
+            candidate._migration_strategy = self.context.get("migration_strategy")
+        try:
+            candidate.full_clean(exclude=["block_definition"])
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(
+                getattr(exc, "message_dict", {"non_field_errors": exc.messages})
+            ) from exc
+        return attrs
+
+    def update(self, instance, validated_data):
+        for key, value in validated_data.items():
+            setattr(instance, key, value)
+        try:
+            instance.save(
+                migration_strategy=self.context.get("migration_strategy")
+            )
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(
+                getattr(exc, "message_dict", {"non_field_errors": exc.messages})
+            ) from exc
+        return instance
+
+
+class BlockDefinitionSerializer(serializers.ModelSerializer):
+    fields = BlockFieldSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = BlockDefinition
+        fields = [
+            "id",
+            "name",
+            "key",
+            "version",
+            "schema_version",
+            "organization",
+            "fields",
+            "created_at",
+        ]
+        read_only_fields = ["id", "schema_version", "fields", "created_at"]
+
+    def validate_organization(self, organization):
+        if not can_manage_organization(self.context["request"].user, organization):
+            raise serializers.ValidationError("Insufficient permissions.")
+        return organization
+
+    def update(self, instance, validated_data):
+        for key, value in validated_data.items():
+            setattr(instance, key, value)
+        try:
+            instance.save(
+                migration_strategy=self.context.get("migration_strategy")
+            )
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(
+                getattr(exc, "message_dict", {"non_field_errors": exc.messages})
+            ) from exc
+        return instance
 
 
 class ContentRevisionSerializer(serializers.ModelSerializer):

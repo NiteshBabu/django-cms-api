@@ -1,6 +1,7 @@
 from datetime import timedelta
 from io import StringIO
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.core import signing
@@ -19,6 +20,8 @@ from organizations.models import (
 
 from .models import (
     AuditLog,
+    BlockDefinition,
+    BlockField,
     ContentEntry,
     ContentField,
     ContentRevision,
@@ -661,6 +664,302 @@ class EditorialWorkflowAPITests(ContentAPITestCase):
             response.data["errors"][0]["code"],
             "invalid_transition",
         )
+
+
+class BlockPageBuilderTests(ContentAPITestCase):
+    def create_definition(self, key, *, version=1):
+        return BlockDefinition.objects.create(
+            organization=self.organization,
+            name=key.replace("-", " ").title(),
+            key=key,
+            version=version,
+        )
+
+    def add_text_field(self, definition, key="heading", **overrides):
+        values = {
+            "block_definition": definition,
+            "key": key,
+            "label": key.title(),
+            "field_type": "text",
+            "required": True,
+        }
+        values.update(overrides)
+        return BlockField.objects.create(**values)
+
+    def add_blocks_field(self, owner, allowed, **settings):
+        return BlockField.objects.create(
+            block_definition=owner,
+            key="children",
+            label="Children",
+            field_type="blocks",
+            settings={"allowed_blocks": allowed, **settings},
+        )
+
+    def add_page_blocks_field(self, allowed, **settings):
+        return ContentField.objects.create(
+            content_type=self.article_type,
+            key="sections",
+            label="Sections",
+            field_type="blocks",
+            settings={"allowed_blocks": allowed, **settings},
+        )
+
+    def block(self, type_key, value, *, version=1, instance_id=None):
+        return {
+            "id": str(instance_id or uuid4()),
+            "type": type_key,
+            "version": version,
+            "value": value,
+        }
+
+    def test_blocks_flow_through_revisions_preview_and_delivery_in_order(self):
+        hero = self.create_definition("hero")
+        self.add_text_field(hero)
+        self.add_page_blocks_field(["hero"])
+        first_id = uuid4()
+        second_id = uuid4()
+        blocks = [
+            self.block("hero", {"heading": "First"}, instance_id=first_id),
+            self.block("hero", {"heading": "Second"}, instance_id=second_id),
+        ]
+        self.authenticate(self.editor)
+
+        create_response = self.client.post(
+            "/api/management/entries/create/",
+            {
+                "title": "Block page",
+                "slug": "block-page",
+                "organization": self.organization.id,
+                "content_type": self.article_type.id,
+                "data": {"sections": blocks},
+            },
+            format="json",
+        )
+        self.assertEqual(create_response.status_code, status.HTTP_201_CREATED)
+        entry = ContentEntry.objects.get(slug="block-page")
+        self.assertEqual(
+            [item["id"] for item in entry.current_draft_revision.data["sections"]],
+            [str(first_id), str(second_id)],
+        )
+        self.assertIn("blocks", entry.current_draft_revision.schema_context)
+
+        preview_token = self.client.post(
+            f"/api/management/entries/{entry.id}/preview-token/",
+            {},
+            format="json",
+        ).data["token"]
+        preview = self.client.get(f"/api/preview/{preview_token}/")
+        self.assertEqual(preview.data["data"]["sections"][0]["value"]["heading"], "First")
+
+        self.authenticate(self.owner)
+        self.client.post(
+            f"/api/management/entries/{entry.id}/publish/",
+            {},
+            format="json",
+        )
+        self.client.force_authenticate(user=None)
+        delivery = self.client.get(
+            f"/api/delivery/entries/{entry.slug}/"
+            f"?organization={self.organization.id}"
+        )
+        self.assertEqual(
+            delivery.data["data"]["sections"][1]["value"]["heading"],
+            "Second",
+        )
+
+    def test_unsupported_block_version_has_actionable_error(self):
+        hero = self.create_definition("hero")
+        self.add_text_field(hero)
+        self.add_page_blocks_field(["hero"])
+        self.authenticate(self.editor)
+
+        response = self.client.post(
+            "/api/management/entries/create/",
+            {
+                "title": "Unsupported blocks",
+                "slug": "unsupported-blocks",
+                "organization": self.organization.id,
+                "content_type": self.article_type.id,
+                "data": {
+                    "sections": [
+                        self.block("hero", {"heading": "Hello"}, version=99)
+                    ]
+                },
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("Unsupported block 'hero' version 99", str(response.data))
+        self.assertIn("migrate", str(response.data))
+
+    @override_settings(BLOCKS_MAX_TOTAL_ITEMS=1)
+    def test_total_block_payload_size_is_bounded(self):
+        hero = self.create_definition("hero")
+        self.add_text_field(hero)
+        self.add_page_blocks_field(["hero"])
+
+        with self.assertRaises(ValidationError) as context:
+            self.create_entry(
+                slug="too-many-blocks",
+                data={
+                    "sections": [
+                        self.block("hero", {"heading": "First"}),
+                        self.block("hero", {"heading": "Second"}),
+                    ]
+                },
+            )
+
+        self.assertIn("exceeds 1 total items", str(context.exception))
+
+    def test_duplicate_instance_ids_are_rejected_as_cycles(self):
+        hero = self.create_definition("hero")
+        self.add_text_field(hero)
+        self.add_page_blocks_field(["hero"])
+        duplicate_id = uuid4()
+
+        with self.assertRaises(ValidationError) as context:
+            self.create_entry(
+                slug="duplicate-blocks",
+                data={
+                    "sections": [
+                        self.block(
+                            "hero",
+                            {"heading": "First"},
+                            instance_id=duplicate_id,
+                        ),
+                        self.block(
+                            "hero",
+                            {"heading": "Second"},
+                            instance_id=duplicate_id,
+                        ),
+                    ]
+                },
+            )
+
+        self.assertIn("cycles are not allowed", str(context.exception))
+
+    def test_nested_blocks_respect_configured_depth_limit(self):
+        leaf = self.create_definition("leaf")
+        self.add_text_field(leaf)
+        middle = self.create_definition("middle")
+        self.add_blocks_field(middle, ["leaf"])
+        outer = self.create_definition("outer")
+        self.add_blocks_field(outer, ["middle"])
+        self.add_page_blocks_field(["outer"], max_depth=2)
+        nested = self.block(
+            "outer",
+            {
+                "children": [
+                    self.block(
+                        "middle",
+                        {
+                            "children": [
+                                self.block("leaf", {"heading": "Too deep"})
+                            ]
+                        },
+                    )
+                ]
+            },
+        )
+
+        with self.assertRaises(ValidationError) as context:
+            self.create_entry(slug="deep-blocks", data={"sections": [nested]})
+
+        self.assertIn("maximum depth of 2", str(context.exception))
+
+    def test_allowed_block_rules_prevent_schema_cycles(self):
+        first = self.create_definition("first")
+        second = self.create_definition("second")
+        self.add_blocks_field(first, ["second"])
+
+        with self.assertRaises(ValidationError) as context:
+            self.add_blocks_field(second, ["first"])
+
+        self.assertIn("schema cycle", str(context.exception))
+
+    def test_block_schema_versions_increase_deterministically(self):
+        hero = self.create_definition("hero")
+        self.assertEqual(hero.schema_version, 1)
+
+        field = self.add_text_field(hero)
+        self.assertEqual(hero.schema_version, 2)
+        field.label = "Hero heading"
+        field.save()
+        self.assertEqual(hero.schema_version, 3)
+
+    def test_used_block_schema_changes_require_migration_strategy(self):
+        hero = self.create_definition("hero")
+        field = self.add_text_field(hero)
+        self.add_page_blocks_field(["hero"])
+        self.create_entry(
+            slug="used-block",
+            data={"sections": [self.block("hero", {"heading": "Used"})]},
+        )
+        field.key = "title"
+
+        with self.assertRaises(ValidationError):
+            field.save()
+
+        field.save(migration_strategy="rename heading to title")
+        self.assertEqual(field.key, "title")
+
+    def test_registered_block_migration_hook_transforms_values(self):
+        from content.blocks import block_migrations
+
+        block_migrations.register(
+            "migration-test",
+            1,
+            2,
+            lambda value: {"title": value["heading"]},
+        )
+        original = self.block("migration-test", {"heading": "Hello"})
+
+        migrated = block_migrations.migrate(original, 2)
+
+        self.assertEqual(migrated["version"], 2)
+        self.assertEqual(migrated["value"], {"title": "Hello"})
+        self.assertEqual(original["version"], 1)
+
+    def test_admin_can_define_page_and_block_schemas_through_api(self):
+        self.authenticate(self.admin)
+        definition_response = self.client.post(
+            "/api/management/blocks/",
+            {
+                "name": "Call to action",
+                "key": "cta",
+                "version": 1,
+                "organization": self.organization.id,
+            },
+            format="json",
+        )
+        self.assertEqual(definition_response.status_code, status.HTTP_201_CREATED)
+        definition_id = definition_response.data["id"]
+
+        field_response = self.client.post(
+            f"/api/management/blocks/{definition_id}/fields/",
+            {
+                "key": "label",
+                "label": "Label",
+                "field_type": "text",
+                "required": True,
+            },
+            format="json",
+        )
+        page_response = self.client.post(
+            "/api/management/document-types/",
+            {
+                "name": "Landing page",
+                "slug": "landing-page",
+                "organization": self.organization.id,
+                "is_page": True,
+            },
+            format="json",
+        )
+
+        self.assertEqual(field_response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(page_response.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(ContentType.objects.get(pk=page_response.data["id"]).is_page)
 
 
 class HeadlessAPIContractTests(ContentAPITestCase):

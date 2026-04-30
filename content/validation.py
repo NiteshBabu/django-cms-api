@@ -29,6 +29,10 @@ validator_registry = ValidatorRegistry()
 
 def validate_value(field, value, *, entry=None):
     field_registry.get(field.field_type).validate(value, field.settings)
+    if field.field_type == "blocks":
+        from content.blocks import validate_blocks
+
+        value = validate_blocks(value, field, entry=entry)
     settings = field.settings
 
     if "min_length" in settings and len(value) < settings["min_length"]:
@@ -61,6 +65,7 @@ def validate_value(field, value, *, entry=None):
 
     if settings.get("unique"):
         _validate_unique(field, value, entry=entry)
+    return value
 
 
 def _validate_unique(field, value, *, entry=None):
@@ -96,7 +101,11 @@ def validate_entry_data(content_type, data, *, entry=None, apply_defaults=True):
             continue
 
         try:
-            validate_value(field, normalized[field.key], entry=entry)
+            normalized[field.key] = validate_value(
+                field,
+                normalized[field.key],
+                entry=entry,
+            )
         except ValidationError as exc:
             errors.setdefault(field.key, []).extend(exc.messages)
 
