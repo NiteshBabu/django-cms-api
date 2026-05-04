@@ -47,6 +47,7 @@ INSTALLED_APPS = [
     "organizations",
     "common",
     "content",
+    "media_library",
 ]
 
 MIDDLEWARE = [
@@ -119,6 +120,16 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 STATIC_URL = "static/"
 STATIC_ROOT = os.getenv("DJANGO_STATIC_ROOT", BASE_DIR / "staticfiles")
+MEDIA_URL = os.getenv("DJANGO_MEDIA_URL", "/media/")
+MEDIA_ROOT = os.getenv("DJANGO_MEDIA_ROOT", BASE_DIR / "media")
+STORAGES = {
+    "default": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+    },
+    "staticfiles": {
+        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+    },
+}
 
 # Default primary key field type
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
@@ -131,6 +142,17 @@ DELIVERY_MAX_SELECTED_FIELDS = int(os.getenv("DELIVERY_MAX_SELECTED_FIELDS", "6"
 BLOCKS_MAX_NESTING_DEPTH = int(os.getenv("BLOCKS_MAX_NESTING_DEPTH", "5"))
 BLOCKS_MAX_ITEMS = int(os.getenv("BLOCKS_MAX_ITEMS", "100"))
 BLOCKS_MAX_TOTAL_ITEMS = int(os.getenv("BLOCKS_MAX_TOTAL_ITEMS", "500"))
+MEDIA_MAX_UPLOAD_SIZE = int(os.getenv("MEDIA_MAX_UPLOAD_SIZE", str(10 * 1024 * 1024)))
+MEDIA_MAX_IMAGE_PIXELS = int(os.getenv("MEDIA_MAX_IMAGE_PIXELS", "40000000"))
+MEDIA_ALLOWED_TYPES = env_list(
+    "MEDIA_ALLOWED_TYPES",
+    ["image/jpeg", "image/png", "image/gif", "image/webp", "application/pdf"],
+)
+MEDIA_IMAGE_VARIANTS = {
+    "thumbnail": (320, 320),
+    "small": (768, 768),
+    "large": (1600, 1600),
+}
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
@@ -153,4 +175,8 @@ SPECTACULAR_SETTINGS = {
     "SERVE_PERMISSIONS": ["rest_framework.permissions.AllowAny"],
     "COMPONENT_SPLIT_REQUEST": True,
     "SCHEMA_PATH_PREFIX": r"/api",
+    "ENUM_NAME_OVERRIDES": {
+        "DraftPublishedStatusEnum": "content.models.ContentStatus",
+        "MediaProcessingStatusEnum": "media_library.models.ProcessingStatus",
+    },
 }

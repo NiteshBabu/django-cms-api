@@ -33,6 +33,10 @@ def validate_value(field, value, *, entry=None):
         from content.blocks import validate_blocks
 
         value = validate_blocks(value, field, entry=entry)
+    elif field.field_type == "media_reference":
+        from media_library.usage import resolve_media_reference
+
+        value = resolve_media_reference(value, field, entry=entry)
     settings = field.settings
 
     if "min_length" in settings and len(value) < settings["min_length"]:

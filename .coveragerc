@@ -1,5 +1,5 @@
 [run]
-source = common, content, core, organizations, users
+source = common, content, core, media_library, organizations, users
 omit =
     */migrations/*
     */tests.py

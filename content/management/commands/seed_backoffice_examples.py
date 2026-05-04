@@ -1,8 +1,11 @@
+import io
 from uuid import NAMESPACE_URL, uuid5
 
 from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from PIL import Image
 
 from content.models import (
     BlockDefinition,
@@ -12,6 +15,8 @@ from content.models import (
     ContentType,
 )
 from content.workflow import create_content_entry, publish, update_draft
+from media_library.models import Media, MediaFolder
+from media_library.services import create_media, process_media_job
 from organizations.models import MembershipRole, Organization, OrganizationMembership
 
 
@@ -190,6 +195,12 @@ class Command(BaseCommand):
         )
         self._ensure_content_field(
             page_type,
+            "cover_image",
+            "Cover image",
+            "media_reference",
+        )
+        self._ensure_content_field(
+            page_type,
             "sections",
             "Page sections",
             "blocks",
@@ -201,6 +212,25 @@ class Command(BaseCommand):
             },
         )
 
+        media_folder, _ = MediaFolder.objects.get_or_create(
+            organization=organization,
+            name="Website examples",
+        )
+        media = Media.objects.filter(
+            organization=organization,
+            original_filename="example-cover.png",
+        ).first()
+        if media is None:
+            media = create_media(
+                organization=organization,
+                uploaded_by=owner,
+                upload=self._example_image_upload(),
+                folder=media_folder,
+                title="Example landing-page cover",
+                alt_text="Blue abstract example cover",
+            )
+            process_media_job(media.processing_job.id)
+
         page = ContentEntry.objects.filter(
             organization=organization,
             slug="example-landing-page",
@@ -211,7 +241,10 @@ class Command(BaseCommand):
                 title="Example landing page draft",
                 slug="example-landing-page",
                 content="Legacy fallback for the example landing page.",
-                data=self._entry_data(page_type, self._page_data(post.id)),
+                data=self._entry_data(
+                    page_type,
+                    self._page_data(post.id, media.public_id),
+                ),
                 content_type=page_type,
                 organization=organization,
                 change_message="Assemble the first page draft",
@@ -222,6 +255,17 @@ class Command(BaseCommand):
                 expected_version=page.workflow_version,
                 title="Example landing page",
                 change_message="Editorial title review",
+            )
+            publish(page.id, actor=owner, expected_version=page.workflow_version)
+        elif page.data.get("cover_image") != str(media.public_id):
+            updated_data = dict(page.data)
+            updated_data["cover_image"] = str(media.public_id)
+            page, _ = update_draft(
+                page.id,
+                actor=editor,
+                expected_version=page.workflow_version,
+                data=updated_data,
+                change_message="Add the media-library cover example",
             )
             publish(page.id, actor=owner, expected_version=page.workflow_version)
 
@@ -317,10 +361,23 @@ class Command(BaseCommand):
                 data[field.key] = fallbacks[field.field_type]
         return data
 
-    def _page_data(self, post_id):
+    def _example_image_upload(self):
+        output = io.BytesIO()
+        Image.new("RGB", (1200, 630), color=(31, 78, 121)).save(
+            output,
+            format="PNG",
+        )
+        return SimpleUploadedFile(
+            "example-cover.png",
+            output.getvalue(),
+            content_type="image/png",
+        )
+
+    def _page_data(self, post_id, cover_image_id):
         return {
             "seo_title": "Example composable landing page",
             "featured_post": post_id,
+            "cover_image": str(cover_image_id),
             "sections": [
                 self._block(
                     "hero",

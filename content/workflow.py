@@ -66,7 +66,7 @@ def _create_revision(
     schema_context=None,
 ):
     latest = entry.revisions.aggregate(number=Max("number"))["number"] or 0
-    return ContentRevision.objects.create(
+    revision = ContentRevision.objects.create(
         entry=entry,
         number=latest + 1,
         title=title,
@@ -76,6 +76,11 @@ def _create_revision(
         author=actor,
         change_message=change_message,
     )
+    from media_library.models import UsageContext
+    from media_library.usage import sync_revision_usage
+
+    sync_revision_usage(revision, UsageContext.DRAFT)
+    return revision
 
 
 def _ensure_draft_revision(entry, actor):
@@ -189,6 +194,10 @@ def publish(entry_id, *, actor, expected_version=None):
     entry.scheduled_for = None
     entry.workflow_version += 1
     entry.save()
+    from media_library.models import UsageContext
+    from media_library.usage import sync_revision_usage
+
+    sync_revision_usage(revision, UsageContext.PUBLISHED)
     _audit(entry, actor, "content_published", revision)
     return entry
 
@@ -209,6 +218,10 @@ def unpublish(entry_id, *, actor, expected_version=None):
     entry.scheduled_for = None
     entry.workflow_version += 1
     entry.save()
+    from media_library.models import UsageContext
+    from media_library.usage import clear_entry_usage
+
+    clear_entry_usage(entry, UsageContext.PUBLISHED)
     _audit(
         entry,
         actor,
@@ -281,6 +294,10 @@ def publish_scheduled(entry_id, *, now=None):
     entry.scheduled_for = None
     entry.workflow_version += 1
     entry.save()
+    from media_library.models import UsageContext
+    from media_library.usage import sync_revision_usage
+
+    sync_revision_usage(revision, UsageContext.PUBLISHED)
     _audit(entry, None, "content_published", revision, {"scheduled": True})
     return entry
 

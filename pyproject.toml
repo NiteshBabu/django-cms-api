@@ -10,6 +10,8 @@ dependencies = [
     "djangorestframework-simplejwt>=5.5.1",
     "drf-spectacular>=0.30.0",
     "psycopg[binary]>=3.2.9",
+    "Pillow>=11.0",
+    "django-storages[s3]>=1.14.4",
 ]
 
 [dependency-groups]
@@ -19,7 +21,14 @@ dev = [
 ]
 
 [tool.coverage.run]
-source = ["common", "content", "core", "organizations", "users"]
+source = [
+    "common",
+    "content",
+    "core",
+    "media_library",
+    "organizations",
+    "users",
+]
 omit = ["*/migrations/*", "*/tests.py"]
 
 [tool.coverage.report]
